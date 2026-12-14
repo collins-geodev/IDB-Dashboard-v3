@@ -1011,7 +1011,7 @@
                                     <th class="col-uprisers" title="Number of LT uprisers on this DT (GIS, 14 Dec 2026)">Uprisers (GIS)</th>
                                     <th class="col-ltRoute" title="Total LT upriser route length from the GIS benchmark (ArcGIS Pro, 14 Dec 2026)">GIS LT Route (km)</th>
                                     <th class="col-progress">Progress <span class="th-info" tabindex="0" role="button" aria-label="How is Progress calculated?" data-tip-title="Progress (capped at 100%)" data-tip="Poles tagged on this DT ÷ its BOQ target, capped at 100%. Only the poles up to the target are credited:&#10;&#10;• BOQ 20, tagged 25 → 100% (credited 20; the 5 extra don't count)&#10;• BOQ 30, tagged 12 → 40% (credited 12)&#10;• DT not in the BOQ → 0% (no target to count against)&#10;&#10;Feeder and overall completion = Σ credited ÷ Σ BOQ, the same method as the GIS 14 Dec 2026 sheet.">&#9432;</span></th>
-                                    <th class="col-status">Status</th>
+                                    <th class="col-status">Status <span class="th-info" tabindex="0" role="button" aria-label="What do the statuses mean?" data-tip-title="Status" data-tip="Based on poles tagged on the DT ÷ its BOQ target (the real ratio, before the 100% cap):&#10;&#10;• Completed: 100% or more of the BOQ target tagged&#10;• Near Complete: 90% to under 100%&#10;• In Progress: at least one pole tagged, under 90%. A DT with poles but no BOQ line also shows here, at 0%&#10;• Not Started: no poles tagged yet&#10;• Poles on other DT: in the GIS route sheet, but every pole captured here was re-captured on a neighbouring DT, which now owns it">&#9432;</span></th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -1044,7 +1044,7 @@
     <script src="convex-client.js?v=20260710a"></script>
     <script src="auth-footprint.js?v=20260705a"></script>
     <script src="dashboard-auth.js?v=20260707b"></script>
-    <script src="script.js?v=20261214f"></script>
+    <script src="script.js?v=20261214g"></script>
 </body>
 
 </html>

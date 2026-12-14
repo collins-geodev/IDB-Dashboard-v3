@@ -5854,8 +5854,9 @@ document.addEventListener('DOMContentLoaded', () => {
             } else if (rawProgress >= 100) {
                 status = 'Completed';
                 statusColor = '#10b981'; // Green
-            } else if (progress > 90) {
-                status = 'Near Completion';
+            } else if (rawProgress >= 90) {
+                // Same bucket and label as dtClassify (Excel export + PDF report).
+                status = 'Near Complete';
                 statusColor = '#3b82f6'; // Blue
             }
 
