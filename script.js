@@ -1235,6 +1235,28 @@ document.addEventListener('DOMContentLoaded', () => {
             boq = boq.Sheet2 || boq.Sheet1 || Object.values(boq).find(Array.isArray) || [];
         }
 
+        // Strip invisible characters (zero-width space U+200B etc.) from feeder
+        // and DT names. Some field captures carry one after the feeder prefix
+        // ("KOLA ADESHINA-​ROUND ABOUT2 C"), which looks identical on screen
+        // but splits the DT from its BOQ line and its GIS route length.
+        const _invisRe = /[​-‍⁠﻿­]/g;
+        const _cleanNames = (rows, keys) => {
+            let n = 0;
+            (rows || []).forEach(r => {
+                if (!r) return;
+                keys.forEach(k => {
+                    if (typeof r[k] === 'string' && _invisRe.test(r[k])) { r[k] = r[k].replace(_invisRe, ''); n++; }
+                    _invisRe.lastIndex = 0;
+                });
+            });
+            return n;
+        };
+        if (Array.isArray(fieldData)) {
+            const _nc = _cleanNames(fieldData, ['Feeder', 'DT Name']);
+            if (_nc) console.log(`[Dashboard] Removed invisible characters from ${_nc} feeder/DT name value(s).`);
+        }
+        if (Array.isArray(boq)) _cleanNames(boq, ['FEEDER NAME', 'DT NAME']);
+
         // Per-dashboard feeder scope comes from dashboard-config.js (resolved by
         // hostname): v3 -> a 20-feeder SHOMOLU allowlist; v2 -> null (show all).
         // When an allowlist is present, restrict BOTH the field dataset (Feeder)
@@ -1815,7 +1837,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const completionPct = capped.pct;
         const boqCredited = capped.credited;
 
-        const dtRows = getEnhancedDTData().sort((a, b) => b.actualTotal - a.actualTotal);
+        // GIS-benchmark-only DTs (poles owned elsewhere, no BOQ) are left out of the report buckets.
+        const dtRows = getEnhancedDTData().filter(r => !r.gisOnly).sort((a, b) => b.actualTotal - a.actualTotal);
         // Bucket via the shared classifier so the bars/summary/tables never disagree.
         const dtStats = {
             total: dtRows.length,
@@ -2558,6 +2581,8 @@ document.addEventListener('DOMContentLoaded', () => {
             // Excel serials / numeric cells — normalize them at merge time too.
             normalizeUploadRecord(rec);
             padPoleNo(rec);
+            // Same invisible-character clean-up as the main load (zero-width spaces in names).
+            ['Feeder', 'DT Name'].forEach(k => { if (rec && typeof rec[k] === 'string') rec[k] = rec[k].replace(/[​-‍⁠﻿­]/g, ''); });
             // Uploads are captured against legacy UT/BU names too.
             if (window.IDB_REALIGNMENT) IDB_REALIGNMENT.realignRecords([rec]);
             // Stored uploads carry the Vendor_Name computed when they were
@@ -5364,6 +5389,27 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
 
+        // 2b. DTs in the GIS 20-feeder route benchmark (route-lengths-2026.js)
+        // that have neither a BOQ line nor a pole they own here — usually
+        // because every pole captured on them was re-captured on a neighbouring
+        // DT (the later capture owns the pole). Listed like BOQ-only DTs so the
+        // table's GIS route total matches the benchmark; same filter rules.
+        const gisDts = (window.IDB_ROUTE_LENGTHS && window.IDB_ROUTE_LENGTHS.dts) || {};
+        const gisFieldFilter = !multiSelects.vendorFilter?.isAll() || !multiSelects.buFilter?.isAll() ||
+            !multiSelects.utFilter?.isAll() || !multiSelects.userFilter?.isAll() ||
+            !multiSelects.materialFilter?.isAll() || !!assetLookupQuery;
+        const allowedF = (window.IDB_CONFIG && window.IDB_CONFIG.allowedFeeders) || null;
+        const allowedSet = allowedF ? new Set(allowedF.map(f => f.trim().toUpperCase())) : null;
+        if (!gisFieldFilter) Object.entries(gisDts).forEach(([key, g]) => {
+            if (map[key] || !g[3] || !g[4]) return;
+            const feeder = g[3], dtName = g[4];
+            if (allowedSet && !allowedSet.has(feeder.toUpperCase())) return;
+            if (selFeederVals && !selFeederVals.includes(feeder)) return;
+            if (selDTVals && !selDTVals.includes(dtName)) return;
+            map[key] = { key, dtName, feeder, bu: "-", undertaking: "-", vendor: "-", users: [],
+                boqTotal: 0, newPoles: 0, actualTotal: 0, concrete: 0, wooden: 0, gisOnly: true };
+        });
+
         // 3. Convert Map to Array and Finalize
         return Object.values(map).map(item => ({
             ...item,
@@ -5798,7 +5844,11 @@ document.addEventListener('DOMContentLoaded', () => {
             let status = 'In Progress';
             let statusColor = '#f59e0b'; // Orange
 
-            if (row.actualTotal === 0) {
+            if (row.gisOnly) {
+                // GIS-benchmark DT whose captured poles are owned by another DT.
+                status = 'Poles on other DT';
+                statusColor = '#94a3b8'; // Grey
+            } else if (row.actualTotal === 0) {
                 status = 'Not Started';
                 statusColor = '#ef4444'; // Red
             } else if (rawProgress >= 100) {
@@ -5852,7 +5902,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <span style="font-size: 0.8em; color:${ink(statusColor)};">${progress.toFixed(0)}%</span>
                     </div>
                 </td>
-                <td class="col-status"><span style="font-size: 0.8em; padding: 1px 6px; border-radius: 8px; background: ${statusColor}20; color:${ink(statusColor)}; border: 1px solid ${statusColor}40; white-space: nowrap;">${status}</span></td>
+                <td class="col-status"${row.gisOnly ? ' title="In the GIS route benchmark, but every pole captured here was later re-captured on a neighbouring DT, which now owns it (no BOQ line for this DT)."' : ''}><span style="font-size: 0.8em; padding: 1px 6px; border-radius: 8px; background: ${statusColor}20; color:${ink(statusColor)}; border: 1px solid ${statusColor}40; white-space: nowrap;">${status}</span></td>
             `;
             tbody.appendChild(tr);
             if (isOpen) tbody.appendChild(buildPoleRegisterRow(row));
@@ -8116,7 +8166,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (results.length >= maxResults) break;
             add(row.dtName, 'DT');
             add(row.feeder, 'Feeder');
-            add(row.vendor !== 'Pending' ? row.vendor : null, 'Vendor');
+            add(row.vendor !== 'Pending' && row.vendor !== '-' ? row.vendor : null, 'Vendor');
             add(row.bu !== '-' ? row.bu : null, 'BU');
             add(row.undertaking !== '-' ? row.undertaking : null, 'BU');
             if (row.users) row.users.forEach(u => add(getDisplayName(u) || u, 'User'));
@@ -8476,7 +8526,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ...[1, 2, 3, 4, 5].map(n => ({ id: 'up' + n, group: 'GIS route (14 Dec 2026)', header: `Upriser ${n} (m)`, type: 'n', width: 11, sum: true, off: true,
                 get: r => rt(r, x => x.ups[n - 1] ?? '') })),
             { id: 'progress', group: 'Status', header: 'Progress (capped 100%)', type: 'n', width: 12, fmt: '0.0%', get: prog, total: 'progress' },
-            { id: 'status', group: 'Status', header: 'Status', type: 's', width: 15, get: r => dtClassify(r).status }
+            { id: 'status', group: 'Status', header: 'Status', type: 's', width: 17, get: r => r.gisOnly ? 'Poles on other DT' : dtClassify(r).status }
         ];
     })();
     const dtExportChecked = new Set(DT_EXPORT_FIELDS.filter(f => !f.off).map(f => f.id));
@@ -8518,7 +8568,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const STATUS_FILL = { 'Completed': ['D1FAE5', '065F46'], 'Near Complete': ['DBEAFE', '1E40AF'], 'In Progress': ['FEF3C7', '92400E'], 'Not Started': ['FEE2E2', '991B1B'] };
         const stCol = fields.findIndex(f => f.id === 'status'), pgCol = fields.findIndex(f => f.id === 'progress');
         rows.forEach((r, ri) => {
-            const [fill, color] = STATUS_FILL[dtClassify(r).status] || [];
+            const [fill, color] = r.gisOnly ? ['F1F5F9', '475569'] : (STATUS_FILL[dtClassify(r).status] || []);
             if (!fill) return;
             [stCol, pgCol].filter(c => c >= 0).forEach(c => {
                 const ref = XL.utils.encode_cell({ r: 3 + ri, c: c + 1 });
