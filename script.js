@@ -8676,6 +8676,39 @@ document.addEventListener('DOMContentLoaded', () => {
         document.addEventListener('keydown', e => { if (e.key === 'Escape' && !overlay.hidden) close(); });
     }
 
+    // Floating explanatory tooltips for any [data-tip] element (e.g. the ⓘ icons
+    // on the feeder route table headers). One element on <body>, position:fixed,
+    // so scrolling table containers never clip it. Hover or keyboard focus.
+    (function initInfoTips() {
+        const tip = document.createElement('div');
+        tip.className = 'info-tip-pop';
+        tip.setAttribute('role', 'tooltip');
+        tip.hidden = true;
+        document.body.appendChild(tip);
+        let anchor = null;
+        const show = el => {
+            anchor = el;
+            tip.innerHTML = '';
+            const t = el.getAttribute('data-tip-title');
+            if (t) { const h = document.createElement('strong'); h.textContent = t; tip.appendChild(h); }
+            const body = document.createElement('div');
+            body.textContent = el.getAttribute('data-tip') || '';
+            tip.appendChild(body);
+            tip.hidden = false;
+            const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+            let left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+            let top = r.bottom + 8;
+            if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 8);
+            tip.style.left = left + 'px'; tip.style.top = top + 'px';
+        };
+        const hide = () => { anchor = null; tip.hidden = true; };
+        document.addEventListener('mouseover', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el && el !== anchor) show(el); else if (!el && anchor) hide(); });
+        document.addEventListener('focusin', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el) show(el); });
+        document.addEventListener('focusout', e => { if (anchor && e.target === anchor) hide(); });
+        document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
+        window.addEventListener('scroll', hide, true);
+    })();
+
     // Init Logic
     initColumnFilter();
     initDTExport();

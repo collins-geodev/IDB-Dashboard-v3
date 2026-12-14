@@ -59,7 +59,7 @@
     <!-- ApexCharts -->
     <script defer src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="style.css?v=20261214b">
+    <link rel="stylesheet" href="style.css?v=20261214c">
     <link rel="stylesheet" href="sidebar.css?v=20260531a">
     <link rel="stylesheet" href="insights.css?v=20260405w">
     <link rel="stylesheet" href="ai-styles.css?v=20260901b">
@@ -940,8 +940,8 @@
                                     <th title="DTs on this feeder in the GIS network">DTs</th>
                                     <th title="BOQ pole target for this feeder">BOQ Target</th>
                                     <th title="Unique poles tagged on this feeder's BOQ DTs">Poles Tagged</th>
-                                    <th title="Poles credited toward the BOQ — each DT counts up to its own target, never more">Credited</th>
-                                    <th title="Credited ÷ BOQ target — a DT tagged beyond its target counts as 100%">Completion</th>
+                                    <th>Credited <span class="th-info" tabindex="0" role="button" aria-label="What does Credited mean?" data-tip-title="Credited poles" data-tip="Tagged poles that count toward the BOQ target. Each BOQ DT counts up to its own target and never more:&#10;&#10;• BOQ 20, tagged 25 → credited 20 (the 5 extra don't count)&#10;• BOQ 30, tagged 12 → credited 12&#10;• DT not in the BOQ → credited 0&#10;&#10;Poles Tagged minus Credited = poles above a DT's target or on DTs with no BOQ line.">&#9432;</span></th>
+                                    <th>Completion <span class="th-info" tabindex="0" role="button" aria-label="How is Completion calculated?" data-tip-title="Completion" data-tip="Credited ÷ BOQ Target. Because each DT is capped at its own target, no DT counts above 100% and extra poles on one DT can't make up for a DT that is behind. Same method as the GIS 14 Dec 2026 sheet.">&#9432;</span></th>
                                     <th title="11 kV feeder route length from the GIS feeder network">11 kV Route (km)</th>
                                     <th title="Sum of LT upriser route lengths on the feeder's DTs (ArcGIS Pro, 14 Dec 2026)">LT Route (km)</th>
                                 </tr>
@@ -1044,7 +1044,7 @@
     <script src="convex-client.js?v=20260710a"></script>
     <script src="auth-footprint.js?v=20260705a"></script>
     <script src="dashboard-auth.js?v=20260707b"></script>
-    <script src="script.js?v=20261214d"></script>
+    <script src="script.js?v=20261214e"></script>
 </body>
 
 </html>
