@@ -59,7 +59,7 @@
     <!-- ApexCharts -->
     <script defer src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="style.css?v=20261128b">
+    <link rel="stylesheet" href="style.css?v=20261214a">
     <link rel="stylesheet" href="sidebar.css?v=20260531a">
     <link rel="stylesheet" href="insights.css?v=20260405w">
     <link rel="stylesheet" href="ai-styles.css?v=20260901b">
@@ -922,6 +922,34 @@
                 </section>
 
                 <section class="table-section" id="dt-analysis" data-page="dt-analysis">
+                    <!-- 20 IDB feeders: GIS route lengths (benchmark sheet, 14 Dec 2026) + live capped BOQ completion -->
+                    <div class="chart-container wide dt-table-card feeder-route-card" id="feederRouteCard">
+                        <div class="dt-table-head">
+                            <div>
+                                <h2>20 IDB Feeders — Route Lengths &amp; BOQ Completion</h2>
+                                <div id="feederRouteInfo" class="dt-table-info">GIS route lengths · completion capped at 100% per DT</div>
+                            </div>
+                        </div>
+                        <div class="dt-table-scroll">
+                        <table id="feederRouteTable" class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <th>Feeder</th>
+                                    <th>Undertaking(s)</th>
+                                    <th title="DTs on this feeder in the GIS network">DTs</th>
+                                    <th title="BOQ pole target for this feeder">BOQ Target</th>
+                                    <th title="Unique poles tagged on this feeder's BOQ DTs">Poles Tagged</th>
+                                    <th title="Poles credited toward the BOQ — each DT counts up to its own target, never more">Credited</th>
+                                    <th title="Credited ÷ BOQ target — a DT tagged beyond its target counts as 100%">Completion</th>
+                                    <th title="11 kV feeder route length from the GIS feeder network">11 kV Route (km)</th>
+                                    <th title="Sum of LT upriser route lengths on the feeder's DTs (ArcGIS Pro, 14 Dec 2026)">LT Route (km)</th>
+                                </tr>
+                            </thead>
+                            <tbody></tbody>
+                        </table>
+                        </div>
+                    </div>
                     <div class="chart-container wide dt-table-card">
                         <div class="dt-table-head">
                             <div>
@@ -943,6 +971,12 @@
                                     <!-- Populated by JS -->
                                 </div>
                             </div>
+
+                            <!-- Export the DT table to a styled Excel workbook (field picker) -->
+                            <button id="dtExportBtn" class="filter-btn" type="button" title="Choose fields and export the DT table to Excel">
+                                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                                <span>Export Excel</span>
+                            </button>
 
                             <!-- Existing Search (Kept for functionality, but styled to fit) -->
                             <input type="text" id="dtSearchInput" placeholder="Search Data..."
@@ -974,7 +1008,9 @@
                                     <th class="col-lineKm" title="Sum of all spans — straight-line route length, not conductor length">Line (km)</th>
                                     <th class="col-longSpans" title="Spans over 80 m — usually a missing pole, a numbering gap or a bad GPS fix">Spans &gt; 80 m</th>
                                     <th class="col-spanConf" title="Spans by GPS confidence — High (green) ≤ 20% uncertainty, Medium (amber) ≤ 40%, Low (red) above 40% or fixes captured from the same spot">Span GPS Confidence (H · M · L)</th>
-                                    <th class="col-progress">Progress</th>
+                                    <th class="col-uprisers" title="Number of LT uprisers on this DT (GIS, 14 Dec 2026)">Uprisers (GIS)</th>
+                                    <th class="col-ltRoute" title="Total LT upriser route length from the GIS benchmark (ArcGIS Pro, 14 Dec 2026)">GIS LT Route (km)</th>
+                                    <th class="col-progress" title="Actual ÷ BOQ, capped at 100%">Progress</th>
                                     <th class="col-status">Status</th>
                                 </tr>
                             </thead>
@@ -1004,10 +1040,11 @@
     <!-- Auth + audit trail (Convex) -->
     <script src="dashboard-config.js?v=20260710a"></script>
     <script src="realignment-2026.js?v=20261013a"></script>
+    <script src="route-lengths-2026.js?v=20261214a"></script>
     <script src="convex-client.js?v=20260710a"></script>
     <script src="auth-footprint.js?v=20260705a"></script>
     <script src="dashboard-auth.js?v=20260707b"></script>
-    <script src="script.js?v=20261128b"></script>
+    <script src="script.js?v=20261214a"></script>
 </body>
 
 </html>

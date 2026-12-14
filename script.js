@@ -1675,16 +1675,64 @@ document.addEventListener('DOMContentLoaded', () => {
     // Single source of truth for a DT's completion % and status bucket — used
     // by dtStats, the Excel DT sheet AND the PDF DT table so all three agree.
     // progress is null when the DT has no BOQ target (can't compute completion).
+    // A DT tagged beyond its BOQ counts as 100% (capped), never more.
     function dtClassify(r) {
         const hasTarget = r.boqTotal > 0;
         const ratio = hasTarget ? r.actualTotal / r.boqTotal : 0;
-        const progress = hasTarget ? +(ratio * 100).toFixed(1) : null;
+        const progress = hasTarget ? +(Math.min(1, ratio) * 100).toFixed(1) : null;
         let status;
         if (r.actualTotal === 0) status = 'Not Started';
         else if (hasTarget && ratio >= 1) status = 'Completed';
         else if (hasTarget && ratio >= 0.9) status = 'Near Complete';
         else status = 'In Progress';
         return { progress, status, hasTarget };
+    }
+
+    // ── BOQ completion, capped at 100% per DT (IDB benchmark) ──────────────
+    // Each BOQ DT is credited min(unique poles tagged on it, its BOQ target),
+    // so a DT tagged beyond its target counts as 100% and its surplus cannot
+    // hide a shortfall elsewhere. Feeder and overall completion are the sum of
+    // those capped credits ÷ the sum of targets — the same method as the GIS
+    // Team's 20-feeder benchmark sheet. Poles on DTs with no BOQ line earn no
+    // credit (there is no target to complete). `exNew` drops new-install poles
+    // from both sides (target = Grand Total − NEW POLE).
+    const boqDtKey = r => `${String(r['FEEDER NAME'] || 'Unknown Feeder').trim()}|${String(r['DT NAME'] || 'Unknown DT').trim()}`.toUpperCase();
+    function cappedBoqCompletion(data, boqRows, opts) {
+        const exNew = !!(opts && opts.exNew);
+        const tagged = new Map();
+        poleOwnerRows(data || []).forEach(row => {
+            if (exNew && isNewInstallPole(row)) return;
+            const k = dtKeyOf(row);
+            tagged.set(k, (tagged.get(k) || 0) + 1);
+        });
+        const targets = new Map(), feederOf = new Map();
+        (boqRows || []).forEach(r => {
+            let t = parseInt(r['POLES Grand Total']) || 0;
+            if (exNew) t = Math.max(0, t - (parseInt(r['NEW POLE']) || 0));
+            const k = boqDtKey(r);
+            targets.set(k, (targets.get(k) || 0) + t);
+            feederOf.set(k, String(r['FEEDER NAME'] || '').trim());
+        });
+        let target = 0, credited = 0, raw = 0;
+        const byFeeder = {};
+        targets.forEach((t, k) => {
+            const a = tagged.get(k) || 0, c = Math.min(a, t);
+            target += t; credited += c; raw += a;
+            const f = feederOf.get(k);
+            const fb = byFeeder[f] || (byFeeder[f] = { feeder: f, target: 0, credited: 0, tagged: 0 });
+            fb.target += t; fb.credited += c; fb.tagged += a;
+        });
+        Object.values(byFeeder).forEach(fb => { fb.pct = fb.target > 0 ? fb.credited / fb.target * 100 : null; });
+        return { target, credited, tagged: raw, remaining: target - credited, pct: target > 0 ? credited / target * 100 : null, byFeeder };
+    }
+    // BOQ rows scoped by the dashboard's Feeder / DT multiselects.
+    function activeBoqRows() {
+        let rows = boqData || [];
+        const fv = multiSelects.feederFilter?.getValues();
+        if (fv && fv.length) rows = rows.filter(d => fv.includes(d['FEEDER NAME']));
+        const dv = multiSelects.dtFilter?.getValues();
+        if (dv && dv.length) rows = rows.filter(d => dv.includes(d['DT NAME']));
+        return rows;
     }
 
     // ── Report analytics — single source of truth for every headline number ──
@@ -1762,9 +1810,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const dv = multiSelects.dtFilter?.getValues();
         if (dv && dv.length) scopedBoq = scopedBoq.filter(d => dv.includes(d['DT NAME']));
         const boqTarget = scopedBoq.reduce((s, d) => s + (parseInt(d['POLES Grand Total']) || 0), 0);
-        // Uncapped so it matches the on-screen KPI card (which shows >100% on
-        // over-capture); the visual gauge clamps its own bar width.
-        const completionPct = boqTarget > 0 ? (totalUnique / boqTarget) * 100 : null;
+        // Capped at 100% per DT (cappedBoqCompletion) — matches the KPI cards.
+        const capped = cappedBoqCompletion(data, scopedBoq);
+        const completionPct = capped.pct;
+        const boqCredited = capped.credited;
 
         const dtRows = getEnhancedDTData().sort((a, b) => b.actualTotal - a.actualTotal);
         // Bucket via the shared classifier so the bars/summary/tables never disagree.
@@ -1802,7 +1851,7 @@ document.addEventListener('DOMContentLoaded', () => {
             totalUnique, rawCount, vendors, officers, linkage, buildings,
             poleTypes, dominantPole, coverage,
             velocity: { runRate, activeDays, firstDate, lastDate, recentRate, prevRate, trendPct, trending, verdict, targetRate: TARGET_RATE, dailyCounts },
-            boq: { target: boqTarget, completionPct }, dtStats, dtRows, kpiCards
+            boq: { target: boqTarget, completionPct, credited: boqCredited }, dtStats, dtRows, kpiCards
         };
     }
 
@@ -2044,7 +2093,7 @@ document.addEventListener('DOMContentLoaded', () => {
         XL.utils.book_append_sheet(wb, officerWs, 'Field Officers');
 
         // ── Sheet 5: DT Performance ─────────────────────────────────────────
-        const dtTot = stats.dtRows.reduce((a, r) => ({ exp: a.exp + r.boqTotal, act: a.act + r.actualTotal, conc: a.conc + r.concrete, wood: a.wood + r.wooden }), { exp: 0, act: 0, conc: 0, wood: 0 });
+        const dtTot = stats.dtRows.reduce((a, r) => ({ exp: a.exp + r.boqTotal, act: a.act + r.actualTotal, cred: a.cred + Math.min(r.actualTotal, r.boqTotal), conc: a.conc + r.concrete, wood: a.wood + r.wooden }), { exp: 0, act: 0, cred: 0, conc: 0, wood: 0 });
         const dtWs = makeDataSheet(XL, {
             sheetTitle: 'DISTRIBUTION TRANSFORMER PERFORMANCE',
             subtitle: `${stats.dtRows.length} DTs   ·   Expected vs Actual with completion status`,
@@ -2076,7 +2125,7 @@ document.addEventListener('DOMContentLoaded', () => {
             totalRow: (() => {
                 const all = stats.dtRows.map(r => dtSpanSummary(r.key)).filter(s => s.count);
                 const n = all.reduce((a, s) => a + s.count, 0), km = all.reduce((a, s) => a + s.total, 0);
-                return ['TOTAL', '', '', dtTot.exp, dtTot.act, dtTot.conc, dtTot.wood, dtTot.exp > 0 ? +(dtTot.act / dtTot.exp).toFixed(4) : '', '',
+                return ['TOTAL', '', '', dtTot.exp, dtTot.act, dtTot.conc, dtTot.wood, dtTot.exp > 0 ? +(dtTot.cred / dtTot.exp).toFixed(4) : '', '',
                     n || '', n ? Math.round(km / n) : '', all.length ? Math.round(Math.max(...all.map(s => s.max))) : '',
                     n ? +(km / 1000).toFixed(2) : '', all.reduce((a, s) => a + s.long, 0),
                     all.reduce((a, s) => a + s.high, 0), all.reduce((a, s) => a + s.medium, 0), all.reduce((a, s) => a + s.low, 0)];
@@ -2129,7 +2178,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return [
             'Poles are counted by unique LT Pole SLRN — a pole captured more than once counts once.',
             'Only field-captured attributes are reported; simulated/diagnostic fields (e.g. pole condition) are deliberately excluded.',
-            'Run Rate = dated unique poles ÷ active working days.  BOQ Completion = unique poles ÷ scoped BOQ target.',
+            'Run Rate = dated unique poles ÷ active working days.  BOQ Completion = Σ min(poles tagged, BOQ) per DT ÷ scoped BOQ target (each DT capped at 100%).',
             'Capture dates are MM/DD/YYYY. All figures reflect the dashboard filters active at the moment of export.'
         ];
     }
@@ -2142,7 +2191,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (lead) lines.push(`${lead.name} leads enumeration with ${lead.count.toLocaleString()} poles (${lead.pct.toFixed(1)}% of the total).`);
         lines.push(`Delivery is ${stats.velocity.verdict} at ${Math.round(stats.velocity.runRate)} poles/day (benchmark ${stats.velocity.targetRate}); the recent trend is ${stats.velocity.trending}${stats.velocity.trendPct ? ` (${stats.velocity.trendPct > 0 ? '+' : ''}${stats.velocity.trendPct}%)` : ''}.`);
         lines.push(`Building-SLRN linkage stands at ${stats.linkage.pct.toFixed(1)}% — ${stats.linkage.linked.toLocaleString()} of ${stats.linkage.total.toLocaleString()} poles linked, ${stats.linkage.unlinked.toLocaleString()} outstanding.`);
-        if (stats.boq.completionPct != null) lines.push(`Overall BOQ completion is ${stats.boq.completionPct.toFixed(1)}% (${stats.totalUnique.toLocaleString()} of ${stats.boq.target.toLocaleString()} target poles).`);
+        if (stats.boq.completionPct != null) lines.push(`Overall BOQ completion is ${stats.boq.completionPct.toFixed(1)}% (${stats.boq.credited.toLocaleString()} of ${stats.boq.target.toLocaleString()} target poles credited, each DT capped at 100%).`);
         lines.push(`DT delivery: ${stats.dtStats.completed} completed, ${stats.dtStats.nearComplete} near complete, ${stats.dtStats.inProgress} in progress, ${stats.dtStats.notStarted} not started.`);
         if (stats.dominantPole) lines.push(`${stats.dominantPole.type} is the dominant pole type at ${stats.dominantPole.pct.toFixed(0)}% of captured assets.`);
         return lines;
@@ -3422,7 +3471,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const bt = geoScope ? boqTargetForScope(ctx) : 0;
             const nPoles = poleCount(ds); // unique SLRN, matching the dashboard KPI
             let out = '<div class="ai-head">📊 ' + esc(titleCase(ctx.label)) + ' — snapshot</div>';
-            if (bt > 0) out += meter(pctOf(nPoles, bt), 'BOQ completion', 'Poles tagged ' + bold(fmt(nPoles)) + ' of ' + bold(fmt(bt)) + ' target');
+            if (bt > 0) { const cp = cappedBoqCompletion(ds, boqScopeRows(ds)); out += meter(cp.pct || 0, 'BOQ completion', 'Poles tagged ' + bold(fmt(nPoles)) + ' · credited ' + bold(fmt(cp.credited)) + ' of ' + bold(fmt(bt)) + ' target (each DT capped at 100%)'); }
             out += tiles([
                 { val: bold(fmt(nPoles)), label: 'Poles tagged' },
                 { val: bold(uniqueOfficers(ds)), label: 'Field officers' },
@@ -3454,7 +3503,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const sum = k => boqScope.reduce((s, d) => s + (parseInt(d[k]) || 0), 0);
             const boqTot = sum('POLES Grand Total'), boqNew = sum('NEW POLE');
             const actPoles = poleSet.size, actNew = newSet.size;
+            const cap = cappedBoqCompletion(ds, boqScope);
             return {
+                capPct: cap.pct || 0, capCredited: cap.credited,
                 actPoles, actNew, actExNew: Math.max(0, actPoles - actNew),
                 actUsers: uniqueOfficers(captured),
                 actFeeders: new Set(captured.map(d => d.Feeder).filter(Boolean)).size,
@@ -3475,8 +3526,8 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             let out = '<div class="ai-head">📊 Dashboard scorecard — ' + esc(titleCase(ctx.label)) + '</div>';
             if (geo && k.boqTot > 0) {
-                out += meter(pctOf(k.actPoles, k.boqTot), 'Overall completion',
-                    'Poles tagged ' + bold(fmt(k.actPoles)) + ' of ' + bold(fmt(k.boqTot)) + ' BOQ target');
+                out += meter(k.capPct, 'Overall completion',
+                    'Poles tagged ' + bold(fmt(k.actPoles)) + ' · credited ' + bold(fmt(k.capCredited)) + ' of ' + bold(fmt(k.boqTot)) + ' BOQ target (each DT capped at 100%)');
             }
             out += kpiCards([
                 t('Total Poles (incl. new)', k.actPoles, k.boqTot),
@@ -3670,10 +3721,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     targetByF[f] = (targetByF[f] || 0) + (parseInt(d['POLES Grand Total']) || 0);
                     if (!dispByF[f]) dispByF[f] = d['FEEDER NAME'];
                 });
+                // Credit per feeder = Σ min(tagged, BOQ) over its DTs (capped at 100%).
+                const capF = cappedBoqCompletion(ctx.data, boqScopeRows(ctx.data)).byFeeder;
                 const actualByF = {};
-                ctx.data.forEach(d => { const f = norm(d.Feeder); if (!f) return; const s = slrnOf(d); if (!s) return; (actualByF[f] = actualByF[f] || new Set()).add(s); if (!dispByF[f]) dispByF[f] = d.Feeder; });
+                Object.values(capF).forEach(fb => { const f = norm(fb.feeder); if (f) actualByF[f] = (actualByF[f] || 0) + fb.credited; });
                 const rows = Object.keys(targetByF)
-                    .map(f => ({ f, t: targetByF[f], a: actualByF[f] ? actualByF[f].size : 0, disp: dispByF[f] || f }))
+                    .map(f => ({ f, t: targetByF[f], a: actualByF[f] || 0, disp: dispByF[f] || f }))
                     .filter(r => r.t > 0);
                 const behind = BEHIND_RE.test(q) || has(q, /\bbottom|worst|lowest\b/);
                 rows.sort((a, b) => behind ? (a.a / a.t) - (b.a / b.t) : (b.a / b.t) - (a.a / a.t));
@@ -3687,13 +3740,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 }).join('') + '</div>';
                 const head = behind ? '🚧 Feeders furthest behind BOQ' : '✅ Feeders closest to BOQ target';
                 return '<div class="ai-head">' + head + '</div>' + chart +
-                    '<small>Completion = poles tagged ÷ BOQ target.</small>' + contextNote(ctx);
+                    '<small>Completion = Σ min(poles tagged, BOQ) per DT ÷ BOQ target — a DT above its target counts as 100%.</small>' + contextNote(ctx);
             }
             // Overview — target scoped to the current filter (whole programme if none).
             const target = boqTargetForScope(ctx);
             let out = '<div class="ai-head">📋 BOQ overview — ' + esc(titleCase(ctx.label)) + '</div>';
-            if (target > 0) out += meter(pctOf(actual, target), 'Completion',
-                'Poles tagged ' + bold(fmt(actual)) + ' of ' + bold(fmt(target)) + ' target · Remaining ' + bold(fmt(Math.max(0, target - actual))));
+            const capO = cappedBoqCompletion(ctx.data, boqScopeRows(ctx.data));
+            if (target > 0) out += meter(capO.pct || 0, 'Completion',
+                'Poles tagged ' + bold(fmt(actual)) + ' · credited ' + bold(fmt(capO.credited)) + ' of ' + bold(fmt(target)) + ' target (each DT capped at 100%) · Remaining ' + bold(fmt(capO.remaining)));
             else out += '<div class="ai-row"><em>No BOQ target for this scope.</em> Poles tagged: ' + bold(fmt(actual)) + '</div>';
             if (!ctx.filters.length) {
                 // Good/Bad/New are whole-programme BOQ figures, only meaningful unfiltered.
@@ -3998,7 +4052,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 buildingLinkage: { linkedRecords: lk.linked, unlinkedRecords: lk.unlinked, pctLinked: +pctOf(lk.linked, lk.n).toFixed(1) },
                 boq: {
                     targetPoles: k.boqTot, taggedPoles: k.actPoles,
-                    pctComplete: +pctOf(k.actPoles, k.boqTot).toFixed(1),
+                    pctComplete: +k.capPct.toFixed(1),
                     feedersMostBehind: feederBoq.slice(0, 8), feedersInScope: k.boqFeeders,
                 },
                 vendors, topOfficers, bottomOfficers,
@@ -4150,8 +4204,9 @@ document.addEventListener('DOMContentLoaded', () => {
             activeBoqData = activeBoqData.filter(d => dtVals.includes(d["DT NAME"]));
         }
 
-        const boqTotal = activeBoqData.length > 0 ? activeBoqData.reduce((s, d) => s + (parseInt(d["POLES Grand Total"]) || 0), 0) : 0;
-        const completionPct = boqTotal > 0 ? Math.min(((total / boqTotal) * 100), 100).toFixed(1) : null;
+        const dsCap = cappedBoqCompletion(data, activeBoqData);
+        const boqTotal = dsCap.target, boqCredited = dsCap.credited;
+        const completionPct = dsCap.pct != null ? dsCap.pct.toFixed(1) : null;
 
         // Pole types (unique poles)
         const poleTypes = uniquePolesByGroup(data, d => (d["Type of Pole"] || 'Unknown').toUpperCase());
@@ -4204,7 +4259,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     ${completionPct !== null ? `
                     <div class="ds-head"><span>BOQ Progress</span><strong style="color:${ink(boqColor)};">${completionPct}%</strong></div>
                     <div class="ds-track"><div style="width:${completionPct}%;background:${boqColor};"></div></div>
-                    <div class="ds-caption">${fmt(total)} of ${fmt(boqTotal)} target poles</div>
+                    <div class="ds-caption">${fmt(boqCredited)} of ${fmt(boqTotal)} target poles · DTs capped at 100%</div>
                     ` : ''}
                     <div class="ds-chips">
                         <span style="background:rgba(14,165,233,0.1);color:${ink('#0EA5E9')};">⚡ ${fmt(total)} Poles</span>
@@ -4762,9 +4817,14 @@ document.addEventListener('DOMContentLoaded', () => {
         const actRecordsAllTop = topPoleSLRNs.size;
         const actRecordsExNewTop = Math.max(0, actRecordsAllTop - topNewPoleSLRNs.size);
 
+        // Completion capped at 100% per DT (cappedBoqCompletion): a DT tagged
+        // beyond its BOQ counts as complete, its surplus earns no extra credit.
+        const capAll = cappedBoqCompletion(filteredData, activeBoqData);
+        const capExNew = cappedBoqCompletion(filteredData, activeBoqData, { exNew: true });
+
         // Incl. New Poles (Total Poles card base)
         if (topCompRateEl && topCompBarEl) {
-            let rateIncl = totalBoqAllTop > 0 ? (actRecordsAllTop / totalBoqAllTop) * 100 : 0;
+            let rateIncl = capAll.pct || 0;
             if (rateIncl > 100) rateIncl = 100;
             topCompRateEl.textContent = rateIncl.toFixed(1) + '%';
             topCompBarEl.style.width = rateIncl + '%';
@@ -4772,7 +4832,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Excl. New Poles (Total Poles Ex. New card base)
         if (topCompRateExNewEl && topCompBarExNewEl) {
-            let rateExcl = totalBoqExNewTop > 0 ? (actRecordsExNewTop / totalBoqExNewTop) * 100 : 0;
+            let rateExcl = capExNew.pct || 0;
             if (rateExcl > 100) rateExcl = 100;
             topCompRateExNewEl.textContent = rateExcl.toFixed(1) + '%';
             topCompBarExNewEl.style.width = rateExcl + '%';
@@ -4788,7 +4848,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (slrn) uniquePoleSLRNs.add(slrn);
         });
         const actRecords = uniquePoleSLRNs.size;
-        updateModernCard('records', boqRecords, actRecords);
+        updateModernCard('records', boqRecords, actRecords, capAll);
 
         // --- D. New Poles (Install) — unique by SLRN --- (calculated early so Ex. New card can subtract it)
         const boqNew = activeBoqData.reduce((sum, d) => sum + (parseInt(d["NEW POLE"]) || 0), 0);
@@ -4804,7 +4864,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // --- A2. Total Poles excluding New Poles ---
         const boqRecordsExNew = Math.max(0, boqRecords - boqNew);
         const actRecordsExNew = Math.max(0, actRecords - actNew);
-        updateModernCard('records-exnew', boqRecordsExNew, actRecordsExNew);
+        updateModernCard('records-exnew', boqRecordsExNew, actRecordsExNew, capExNew);
 
         // --- B. Building Linkage (real) — poles carrying an associated building SLRN,
         //     unique by pole SLRN. Replaces the old simulated "Good Condition" card. ---
@@ -4848,7 +4908,9 @@ document.addEventListener('DOMContentLoaded', () => {
         updateModernCard('buildings', boqBuildings, actBuildings);
     }
 
-    function updateModernCard(suffix, boqVal, actVal) {
+    // `cap` (optional, from cappedBoqCompletion) drives the % and Remaining so
+    // pole cards use per-DT capped completion; every % is capped at 100.
+    function updateModernCard(suffix, boqVal, actVal, cap) {
         const elBoq = document.getElementById(`kpi-boq-${suffix}`);
         const elAct = document.getElementById(`kpi-act-${suffix}`);
         const elProg = document.getElementById(`kpi-prog-${suffix}`);
@@ -4863,9 +4925,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Calculate Progress
         let pct = 0;
-        if (boqVal > 0) {
+        if (cap && cap.pct != null) {
+            pct = cap.pct;
+        } else if (boqVal > 0) {
             pct = (actVal / boqVal) * 100;
         }
+        pct = Math.min(pct, 100);
 
         const displayPct = pct.toFixed(1) + '%';
         const barWidth = Math.min(pct, 100) + '%';
@@ -4876,7 +4941,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Remaining
         if (elRem) {
             if (boqVal > 0 || boqData.length > 0) {
-                const rem = boqVal - actVal;
+                const rem = cap ? cap.remaining : boqVal - actVal;
                 elRem.textContent = `Remaining: ${Math.max(0, rem).toLocaleString()}`;
             } else {
                 elRem.textContent = 'Remaining: -';
@@ -5392,6 +5457,91 @@ document.addEventListener('DOMContentLoaded', () => {
             `<td class="col-spanConf" ${c}>${conf}</td>`;
     }
 
+    // ── GIS route lengths (20 IDB feeders, route-lengths-2026.js) ──────────
+    // Benchmark from the GIS Team's 14 Dec 2026 sheet: 11 kV route per feeder,
+    // LT upriser count and route length per DT. Keyed like dtKeyOf.
+    const ROUTES = window.IDB_ROUTE_LENGTHS || { feeders: [], dts: {} };
+    function dtRoute(dtKey) {
+        const r = ROUTES.dts && ROUTES.dts[dtKey];
+        return r ? { uprisers: r[0], ltM: r[1], ups: r[2] || [] } : null;
+    }
+    function dtRouteCellsHTML(dtKey) {
+        const r = dtRoute(dtKey);
+        const c = 'style="text-align: center;"';
+        if (!r) {
+            const dash = `<span style="color:hsl(var(--muted-foreground));" title="Not in the GIS 20-feeder route benchmark">—</span>`;
+            return `<td class="col-uprisers" ${c}>${dash}</td><td class="col-ltRoute" ${c}>${dash}</td>`;
+        }
+        const ups = r.ups.length ? r.ups.map((m, i) => `Upriser ${i + 1}: ${m.toLocaleString()} m`).join('\n') : '';
+        return `<td class="col-uprisers" ${c}>${r.uprisers}</td>` +
+            `<td class="col-ltRoute" ${c} title="${ups}">${(r.ltM / 1000).toFixed(2)}</td>`;
+    }
+
+    // Status colour for a capped completion % (matches the DT table buckets).
+    const completionColor = (pct, tagged) => !tagged ? '#ef4444' : pct >= 100 ? '#10b981' : pct > 90 ? '#3b82f6' : '#f59e0b';
+
+    // 20-feeder card: GIS route lengths + live BOQ completion capped per DT.
+    // Rows built for the feeders in the benchmark that are in the current scope.
+    function feederRouteRows() {
+        const scopeBoq = activeBoqRows();
+        const cap = cappedBoqCompletion(filteredData || [], scopeBoq).byFeeder;
+        const capByNorm = {};
+        Object.values(cap).forEach(fb => { capByNorm[fb.feeder.toUpperCase()] = fb; });
+        const inScope = new Set(scopeBoq.map(d => String(d['FEEDER NAME'] || '').trim().toUpperCase()));
+        const fv = multiSelects.feederFilter?.getValues();
+        return (ROUTES.feeders || []).filter(f => {
+            const k = f.feeder.toUpperCase();
+            return fv && fv.length ? inScope.has(k) : true;
+        }).map(f => {
+            const fb = capByNorm[f.feeder.toUpperCase()] || { target: 0, credited: 0, tagged: 0, pct: null };
+            return { sn: f.sn, feeder: f.feeder, uts: f.uts, dts: f.dts, target: fb.target, tagged: fb.tagged,
+                credited: fb.credited, pct: fb.pct, km11: f.km11, ltKm: f.ltM / 1000 };
+        });
+    }
+
+    function renderFeederRouteTable() {
+        const tbody = document.querySelector('#feederRouteTable tbody');
+        if (!tbody) return;
+        const rows = feederRouteRows();
+        const fmt = n => Number(n || 0).toLocaleString();
+        const cell = (v, extra = '') => `<td style="text-align:center;${extra}">${v}</td>`;
+        if (!rows.length) {
+            tbody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:hsl(var(--muted-foreground));padding:10px;">None of the 20 benchmark feeders are in the current filter.</td></tr>`;
+        } else {
+            const tot = rows.reduce((a, r) => ({ dts: a.dts + r.dts, target: a.target + r.target, tagged: a.tagged + r.tagged,
+                credited: a.credited + r.credited, km11: a.km11 + r.km11, ltKm: a.ltKm + r.ltKm }), { dts: 0, target: 0, tagged: 0, credited: 0, km11: 0, ltKm: 0 });
+            tot.pct = tot.target > 0 ? tot.credited / tot.target * 100 : null;
+            const bar = (pct, tagged) => {
+                if (pct == null) return '<span style="color:hsl(var(--muted-foreground));">—</span>';
+                const col = completionColor(pct, tagged);
+                return `<div style="display:flex;align-items:center;gap:5px;min-width:90px;">
+                    <div style="flex-grow:1;height:5px;background:hsl(var(--foreground) / 0.12);border-radius:3px;overflow:hidden;"><div style="width:${Math.min(100, pct)}%;height:100%;background:${col};"></div></div>
+                    <span style="font-size:0.85em;font-weight:600;color:${ink(col)};">${pct.toFixed(1)}%</span></div>`;
+            };
+            tbody.innerHTML = rows.map((r, i) => `
+                <tr>
+                    ${cell(i + 1)}
+                    <td style="font-weight:500;color:hsl(var(--foreground));white-space:nowrap;">${r.feeder}</td>
+                    <td style="white-space:nowrap;">${r.uts}</td>
+                    ${cell(r.dts)}
+                    ${cell(fmt(r.target), `font-weight:bold;color:${ink('#0EA5E9')};`)}
+                    ${cell(fmt(r.tagged))}
+                    ${cell(fmt(r.credited))}
+                    <td>${bar(r.pct, r.tagged)}</td>
+                    ${cell(r.km11.toFixed(3))}
+                    ${cell(r.ltKm.toFixed(2))}
+                </tr>`).join('') + `
+                <tr class="feeder-route-total">
+                    <td></td><td>TOTAL (${rows.length} feeder${rows.length === 1 ? '' : 's'})</td><td></td>
+                    ${cell(fmt(tot.dts))}${cell(fmt(tot.target))}${cell(fmt(tot.tagged))}${cell(fmt(tot.credited))}
+                    <td>${bar(tot.pct, tot.tagged)}</td>
+                    ${cell(tot.km11.toFixed(3))}${cell(tot.ltKm.toFixed(2))}
+                </tr>`;
+        }
+        const info = document.getElementById('feederRouteInfo');
+        if (info) info.textContent = `GIS route lengths: ${ROUTES.source || 'GIS Team'} · poles live from field capture · completion capped at 100% per DT`;
+    }
+
     function addCaptureToRegister(byPole, id, slrn, reuse, d) {
         let rec = byPole.get(id);
         if (!rec) {
@@ -5580,17 +5730,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // 6. Detailed DT Analysis Table (Enhanced)
-    function renderDTTable() {
-        const tbody = document.querySelector('#dtTable tbody');
-        if (!tbody) return;
-
-        tbody.innerHTML = '';
+    // DT table rows: union of BOQ and field data, narrowed by the table search.
+    // Shared by the table and its Excel export so both list the same DTs.
+    function getDTTableRows() {
         const searchVal = (document.getElementById('dtSearchInput')?.value || '').toLowerCase();
-
-        // 1. Get Enhanced Data (Union of BOQ and Field)
         const data = getEnhancedDTData();
-
-        // 2. Filter by Search Input
         const filtered = data.filter(item => {
             if (!searchVal) return true;
             return (
@@ -5599,6 +5743,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 item.users.some(u => String(getDisplayName(u) || '').toLowerCase().includes(searchVal))
             );
         });
+        return { data, filtered, searchVal };
+    }
+
+    function renderDTTable() {
+        const tbody = document.querySelector('#dtTable tbody');
+        if (!tbody) return;
+
+        renderFeederRouteTable();
+        tbody.innerHTML = '';
+
+        // 1–2. Enhanced data (BOQ ∪ field), filtered by the search box
+        const { data, filtered } = getDTTableRows();
 
         // 3. Update Info Count
         const infoEl = document.getElementById('tableInfo');
@@ -5636,14 +5792,16 @@ document.addEventListener('DOMContentLoaded', () => {
             if (row.vendor === 'Jesom Technology') vendorClass = 'vendor-jesom';
 
             // Progress Bar / Status Logic
-            const progress = row.boqTotal > 0 ? (row.actualTotal / row.boqTotal) * 100 : 0;
+            // Raw ratio decides the status; the shown % is capped at 100.
+            const rawProgress = row.boqTotal > 0 ? (row.actualTotal / row.boqTotal) * 100 : 0;
+            const progress = Math.min(100, rawProgress);
             let status = 'In Progress';
             let statusColor = '#f59e0b'; // Orange
 
             if (row.actualTotal === 0) {
                 status = 'Not Started';
                 statusColor = '#ef4444'; // Red
-            } else if (progress >= 100) {
+            } else if (rawProgress >= 100) {
                 status = 'Completed';
                 statusColor = '#10b981'; // Green
             } else if (progress > 90) {
@@ -5685,6 +5843,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td class="col-concrete" style="text-align: center;">${row.concrete}</td>
                 <td class="col-wooden" style="text-align: center;">${row.wooden}</td>
                 ${dtSpanCellsHTML(row.key)}
+                ${dtRouteCellsHTML(row.key)}
                 <td class="col-progress" style="width: 70px;">
                     <div style="display: flex; align-items: center; gap: 4px;">
                         <div style="flex-grow: 1; height: 4px; background: #333; border-radius: 2px; overflow: hidden;">
@@ -7198,8 +7357,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (kiFeederVals && kiFeederVals.length > 0) kiBoqData = kiBoqData.filter(d => kiFeederVals.includes(d["FEEDER NAME"]));
         const kiDtVals = multiSelects.dtFilter?.getValues();
         if (kiDtVals && kiDtVals.length > 0) kiBoqData = kiBoqData.filter(d => kiDtVals.includes(d["DT NAME"]));
-        const boqTotal = kiBoqData.length > 0 ? kiBoqData.reduce((s, d) => s + (parseInt(d["POLES Grand Total"]) || 0), 0) : 0;
-        const completionPct = boqTotal > 0 ? Math.min(((total / boqTotal) * 100), 100).toFixed(1) : null;
+        const kiCap = cappedBoqCompletion(data, kiBoqData);
+        const boqTotal = kiCap.target, boqCredited = kiCap.credited;
+        const completionPct = kiCap.pct != null ? kiCap.pct.toFixed(1) : null;
 
         // --- Pole types (unique poles) ---
         const poleTypes = uniquePolesByGroup(data, d => (d["Type of Pole"] || 'Unknown').toUpperCase());
@@ -7261,7 +7421,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <span style="font-size:1.1rem;font-weight:700;color:${ink(parseFloat(completionPct) >= 50 ? '#10b981' : '#eab308')};">${completionPct}%</span>
                 </div>
                 ${miniBar(completionPct, parseFloat(completionPct) >= 50 ? '#10b981' : '#eab308')}
-                <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">${total.toLocaleString()} of ${boqTotal.toLocaleString()} target poles</div>
+                <div style="font-size:0.78rem;color:var(--text-secondary);margin-top:4px;">${boqCredited.toLocaleString()} of ${boqTotal.toLocaleString()} target poles (each DT capped at 100%)</div>
             </div>
             ` : ''}
 
@@ -7645,7 +7805,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const diffDays = Math.ceil(Math.abs(new Date() - lastDateObj) / (1000 * 60 * 60 * 24));
 
             // Completion vs BOQ
-            const completionPct = boqTotal > 0 ? ((totalRecords / boqTotal) * 100).toFixed(1) : null;
+            // Vendor's capped credit (Σ min(tagged, BOQ) per DT) toward the whole BOQ.
+            const completionPct = boqTotal > 0 ? Math.min(100, cappedBoqCompletion(vData, boqData).credited / boqTotal * 100).toFixed(1) : null;
 
             // --- STATUS DETERMINATION (multi-factor) ---
             let statusScore = 0;
@@ -8210,6 +8371,8 @@ document.addEventListener('DOMContentLoaded', () => {
         { id: 'col-lineKm', label: 'Line (km)', checked: true },
         { id: 'col-longSpans', label: 'Spans > 80 m', checked: true },
         { id: 'col-spanConf', label: 'Span GPS Confidence', checked: true },
+        { id: 'col-uprisers', label: 'Uprisers (GIS)', checked: true },
+        { id: 'col-ltRoute', label: 'GIS LT Route (km)', checked: true },
         { id: 'col-progress', label: 'Progress', checked: true },
         { id: 'col-status', label: 'Status', checked: true }
     ];
@@ -8275,8 +8438,200 @@ document.addEventListener('DOMContentLoaded', () => {
         style.textContent = css;
     }
 
+    // ── DT table → Excel export with a field picker ─────────────────────────
+    // The user ticks the fields, picks scope (all filtered DTs or this page),
+    // and gets a styled workbook: title band, banded rows, autofilter, totals,
+    // coloured status/progress cells, plus an optional 20-feeder route sheet.
+    const DT_EXPORT_FIELDS = (() => {
+        const span = r => dtSpanSummary(r.key);
+        const sp = (r, f) => { const s = span(r); return s.count ? f(s) : ''; };
+        const rt = (r, f) => { const x = dtRoute(r.key); return x ? f(x) : ''; };
+        const prog = r => r.boqTotal > 0 ? Math.min(1, r.actualTotal / r.boqTotal) : '';
+        return [
+            { id: 'dtName', group: 'DT', header: 'DT Name', type: 's', width: 40, get: r => r.dtName },
+            { id: 'dtShort', group: 'DT', header: 'DT (short)', type: 's', width: 26, off: true,
+              get: r => (r.feeder && r.dtName.toUpperCase().startsWith(String(r.feeder).toUpperCase() + '-')) ? r.dtName.slice(String(r.feeder).length + 1) : r.dtName },
+            { id: 'feeder', group: 'DT', header: 'Feeder', type: 's', width: 28, get: r => r.feeder },
+            { id: 'bu', group: 'DT', header: 'Business Unit', type: 's', width: 14, get: r => r.bu },
+            { id: 'ut', group: 'DT', header: 'Undertaking', type: 's', width: 14, get: r => r.undertaking },
+            { id: 'vendor', group: 'DT', header: 'Vendor', type: 's', width: 18, get: r => r.vendor },
+            { id: 'users', group: 'DT', header: 'Field Officers', type: 's', width: 30, get: r => r.users.map(u => getDisplayName(u)).join(', ') },
+            { id: 'boq', group: 'Poles', header: 'Ex. Poles (BOQ)', type: 'n', width: 12, sum: true, get: r => r.boqTotal },
+            { id: 'newPoles', group: 'Poles', header: 'New Poles (Install)', type: 'n', width: 12, sum: true, get: r => r.newPoles || 0 },
+            { id: 'actual', group: 'Poles', header: 'Actual Tagged', type: 'n', width: 12, sum: true, get: r => r.actualTotal },
+            { id: 'credited', group: 'Poles', header: 'Credited (≤ BOQ)', type: 'n', width: 12, sum: true, off: true, get: r => Math.min(r.actualTotal, r.boqTotal) },
+            { id: 'remaining', group: 'Poles', header: 'Remaining', type: 'n', width: 11, sum: true, get: r => Math.max(0, r.boqTotal - r.actualTotal) },
+            { id: 'concrete', group: 'Poles', header: 'Concrete', type: 'n', width: 10, sum: true, get: r => r.concrete },
+            { id: 'wooden', group: 'Poles', header: 'Wooden', type: 'n', width: 10, sum: true, get: r => r.wooden },
+            { id: 'spans', group: 'Spans (GPS)', header: 'Spans', type: 'n', width: 9, sum: true, get: r => sp(r, s => s.count) },
+            { id: 'spanAvg', group: 'Spans (GPS)', header: 'Avg Span (m)', type: 'n', width: 11, fmt: '0', get: r => sp(r, s => Math.round(s.avg)) },
+            { id: 'spanMax', group: 'Spans (GPS)', header: 'Longest Span (m)', type: 'n', width: 12, fmt: '0', get: r => sp(r, s => Math.round(s.max)) },
+            { id: 'lineKm', group: 'Spans (GPS)', header: 'Line (km, GPS)', type: 'n', width: 11, fmt: '0.00', sum: true, get: r => sp(r, s => +(s.total / 1000).toFixed(3)) },
+            { id: 'longSpans', group: 'Spans (GPS)', header: `Spans > ${LONG_SPAN_M} m`, type: 'n', width: 11, sum: true, get: r => sp(r, s => s.long) },
+            { id: 'confH', group: 'Spans (GPS)', header: 'High-Conf. Spans', type: 'n', width: 11, sum: true, off: true, get: r => sp(r, s => s.high) },
+            { id: 'confM', group: 'Spans (GPS)', header: 'Medium-Conf. Spans', type: 'n', width: 11, sum: true, off: true, get: r => sp(r, s => s.medium) },
+            { id: 'confL', group: 'Spans (GPS)', header: 'Low-Conf. Spans', type: 'n', width: 11, sum: true, off: true, get: r => sp(r, s => s.low) },
+            { id: 'uprisers', group: 'GIS route (14 Dec 2026)', header: 'Uprisers (GIS)', type: 'n', width: 10, sum: true, get: r => rt(r, x => x.uprisers) },
+            { id: 'ltRoute', group: 'GIS route (14 Dec 2026)', header: 'GIS LT Route (km)', type: 'n', width: 12, fmt: '0.000', sum: true, get: r => rt(r, x => +(x.ltM / 1000).toFixed(3)) },
+            ...[1, 2, 3, 4, 5].map(n => ({ id: 'up' + n, group: 'GIS route (14 Dec 2026)', header: `Upriser ${n} (m)`, type: 'n', width: 11, sum: true, off: true,
+                get: r => rt(r, x => x.ups[n - 1] ?? '') })),
+            { id: 'progress', group: 'Status', header: 'Progress (capped 100%)', type: 'n', width: 12, fmt: '0.0%', get: prog, total: 'progress' },
+            { id: 'status', group: 'Status', header: 'Status', type: 's', width: 15, get: r => dtClassify(r).status }
+        ];
+    })();
+    const dtExportChecked = new Set(DT_EXPORT_FIELDS.filter(f => !f.off).map(f => f.id));
+
+    function exportDTTableExcel({ fieldIds, scope, includeFeeders }) {
+        const XL = window.XLSXStyle || window.XLSX;
+        if (!XL) { alert('The Excel library is still loading — try again in a moment.'); return; }
+        const { filtered } = getDTTableRows();
+        let rows = filtered;
+        if (scope === 'page') rows = filtered.slice((currentPage - 1) * rowsPerPage, currentPage * rowsPerPage);
+        if (!rows.length) { alert('No DTs to export with the current filters.'); return; }
+        const fields = DT_EXPORT_FIELDS.filter(f => fieldIds.includes(f.id));
+        if (!fields.length) { alert('Select at least one field to export.'); return; }
+
+        const columns = [{ header: '#', type: 'n', width: 6, fmt: '0' }, ...fields.map(f => ({ header: f.header, type: f.type, width: f.width, fmt: f.fmt }))];
+        const matrix = rows.map((r, i) => [i + 1, ...fields.map(f => f.get(r))]);
+        const totBoq = rows.reduce((a, r) => a + r.boqTotal, 0);
+        const totCred = rows.reduce((a, r) => a + Math.min(r.actualTotal, r.boqTotal), 0);
+        const totalRow = ['', ...fields.map((f, i) => {
+            if (i === 0 && f.type === 's') return `TOTAL (${rows.length} DTs)`;
+            if (f.total === 'progress') return totBoq > 0 ? totCred / totBoq : '';
+            if (!f.sum) return '';
+            const vals = matrix.map(m => m[i + 1]).filter(v => v !== '' && v != null && isFinite(Number(v)));
+            return vals.length ? +vals.reduce((a, v) => a + Number(v), 0).toFixed(3) : '';
+        })];
+        if (fields[0].type !== 's') totalRow[0] = 'TOTAL';
+
+        const active = [];
+        [['Vendor', 'vendorFilter'], ['BU', 'buFilter'], ['UT', 'utFilter'], ['Feeder', 'feederFilter'], ['DT', 'dtFilter']].forEach(([lbl, id]) => {
+            const v = multiSelects[id]?.getValues(); if (v && v.length) active.push(`${lbl}: ${v.length > 3 ? v.length + ' selected' : v.join(', ')}`);
+        });
+        const search = (document.getElementById('dtSearchInput')?.value || '').trim();
+        if (search) active.push(`Search: "${search}"`);
+        const stamp = new Date().toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const subtitle = `${rows.length} DTs${scope === 'page' ? ` (page ${currentPage})` : ''}   ·   ${active.length ? active.join('   ·   ') : 'All data'}   ·   Progress capped at 100% per DT   ·   Generated ${stamp}`;
+
+        const ws = makeDataSheet(XL, { sheetTitle: 'IDB 2.0 — DT PERFORMANCE & FIELD OFFICER ANALYSIS', subtitle, columns, rows: matrix, totalRow });
+        // Colour the Status / Progress cells by bucket.
+        const STATUS_FILL = { 'Completed': ['D1FAE5', '065F46'], 'Near Complete': ['DBEAFE', '1E40AF'], 'In Progress': ['FEF3C7', '92400E'], 'Not Started': ['FEE2E2', '991B1B'] };
+        const stCol = fields.findIndex(f => f.id === 'status'), pgCol = fields.findIndex(f => f.id === 'progress');
+        rows.forEach((r, ri) => {
+            const [fill, color] = STATUS_FILL[dtClassify(r).status] || [];
+            if (!fill) return;
+            [stCol, pgCol].filter(c => c >= 0).forEach(c => {
+                const ref = XL.utils.encode_cell({ r: 3 + ri, c: c + 1 });
+                if (ws[ref]) ws[ref].s = xlStyle({ bold: c === stCol, color, fill, align: 'center' });
+                if (ws[ref] && c === pgCol && ws[ref].t === 'n') ws[ref].z = '0.0%';
+            });
+        });
+        const wb = XL.utils.book_new();
+        wb.Props = { Title: 'IDB 2.0 — DT Analysis Export', Author: 'IDB 2.0 Monitoring System', Company: 'Ikeja Electric', CreatedDate: new Date() };
+        XL.utils.book_append_sheet(wb, ws, 'DT Analysis');
+
+        if (includeFeeders) {
+            const fr = feederRouteRows();
+            if (fr.length) {
+                const t = fr.reduce((a, r) => ({ dts: a.dts + r.dts, target: a.target + r.target, tagged: a.tagged + r.tagged, credited: a.credited + r.credited, km11: a.km11 + r.km11, ltKm: a.ltKm + r.ltKm }), { dts: 0, target: 0, tagged: 0, credited: 0, km11: 0, ltKm: 0 });
+                const fws = makeDataSheet(XL, {
+                    sheetTitle: '20 IDB FEEDERS — ROUTE LENGTHS & BOQ COMPLETION',
+                    subtitle: `Route lengths: ${ROUTES.source || 'GIS Team'}   ·   Poles live from field capture   ·   Completion = Σ min(tagged, BOQ) per DT ÷ BOQ (capped at 100%)`,
+                    columns: [
+                        { header: '#', type: 'n', width: 6, fmt: '0' }, { header: 'Feeder', type: 's', width: 30 }, { header: 'Undertaking(s)', type: 's', width: 16 },
+                        { header: 'DTs (GIS)', type: 'n', width: 10 }, { header: 'BOQ Target', type: 'n', width: 12 }, { header: 'Poles Tagged', type: 'n', width: 12 },
+                        { header: 'Credited (≤ BOQ)', type: 'n', width: 13 }, { header: 'Completion', type: 'n', width: 12, fmt: '0.0%' },
+                        { header: '11 kV Route (km)', type: 'n', width: 13, fmt: '0.000' }, { header: 'LT Route (km)', type: 'n', width: 13, fmt: '0.000' }
+                    ],
+                    rows: fr.map((r, i) => [i + 1, r.feeder, r.uts, r.dts, r.target, r.tagged, r.credited, r.pct == null ? '' : r.pct / 100, r.km11, +r.ltKm.toFixed(3)]),
+                    totalRow: ['', 'TOTAL', '', t.dts, t.target, t.tagged, t.credited, t.target > 0 ? t.credited / t.target : '', +t.km11.toFixed(3), +t.ltKm.toFixed(3)]
+                });
+                XL.utils.book_append_sheet(wb, fws, 'Feeder Route Lengths');
+            }
+        }
+        saveWorkbook(XL, wb, `IDB_DT_Analysis_${new Date().toISOString().split('T')[0]}.xlsx`);
+    }
+
+    function initDTExport() {
+        const btn = document.getElementById('dtExportBtn');
+        if (!btn || btn.dataset.bound) return;
+        btn.dataset.bound = '1';
+        const esc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+        const overlay = document.createElement('div');
+        overlay.className = 'dt-export-overlay';
+        overlay.hidden = true;
+        const groups = [...new Set(DT_EXPORT_FIELDS.map(f => f.group))];
+        overlay.innerHTML = `
+            <div class="dt-export-dialog" role="dialog" aria-modal="true" aria-labelledby="dtExportTitle">
+                <div class="dt-export-head">
+                    <div><h3 id="dtExportTitle">Export DT table to Excel</h3>
+                    <p>Tick the fields to include. The workbook keeps the dashboard filters and table search.</p></div>
+                    <button type="button" class="dt-export-x" aria-label="Close">&times;</button>
+                </div>
+                <div class="dt-export-tools">
+                    <button type="button" data-act="all">Select all</button>
+                    <button type="button" data-act="none">Clear</button>
+                    <button type="button" data-act="visible">Match visible columns</button>
+                    <span class="dt-export-count"></span>
+                </div>
+                <div class="dt-export-groups">
+                    ${groups.map(g => `<fieldset><legend>${esc(g)}</legend>${DT_EXPORT_FIELDS.filter(f => f.group === g).map(f =>
+                        `<label><input type="checkbox" value="${f.id}"${dtExportChecked.has(f.id) ? ' checked' : ''}> ${esc(f.header)}</label>`).join('')}</fieldset>`).join('')}
+                </div>
+                <div class="dt-export-opts">
+                    <label><input type="radio" name="dtExportScope" value="all" checked> All filtered DTs <span class="dt-export-n"></span></label>
+                    <label><input type="radio" name="dtExportScope" value="page"> Current page only</label>
+                    <label><input type="checkbox" class="dt-export-feeders" checked> Add "Feeder Route Lengths" sheet (20 IDB feeders)</label>
+                </div>
+                <div class="dt-export-foot">
+                    <button type="button" class="dt-export-cancel">Cancel</button>
+                    <button type="button" class="dt-export-go">Export Excel</button>
+                </div>
+            </div>`;
+        document.body.appendChild(overlay);
+        const boxes = () => [...overlay.querySelectorAll('.dt-export-groups input[type=checkbox]')];
+        const sync = () => {
+            const n = boxes().filter(b => b.checked).length;
+            overlay.querySelector('.dt-export-count').textContent = `${n} of ${DT_EXPORT_FIELDS.length} fields`;
+            overlay.querySelector('.dt-export-go').disabled = n === 0;
+        };
+        // Table columns → export fields, for "Match visible columns".
+        const COL_TO_FIELDS = { 'col-dtName': ['dtName'], 'col-feeder': ['feeder'], 'col-bu': ['bu'], 'col-undertaking': ['ut'], 'col-vendor': ['vendor'],
+            'col-users': ['users'], 'col-boqTotal': ['boq'], 'col-newPoles': ['newPoles'], 'col-actualTotal': ['actual'], 'col-remaining': ['remaining'],
+            'col-concrete': ['concrete'], 'col-wooden': ['wooden'], 'col-spanCount': ['spans'], 'col-spanAvg': ['spanAvg'], 'col-spanMax': ['spanMax'],
+            'col-lineKm': ['lineKm'], 'col-longSpans': ['longSpans'], 'col-spanConf': ['confH', 'confM', 'confL'], 'col-uprisers': ['uprisers'],
+            'col-ltRoute': ['ltRoute'], 'col-progress': ['progress'], 'col-status': ['status'] };
+        const close = () => { overlay.hidden = true; btn.focus(); };
+        btn.addEventListener('click', () => {
+            const n = getDTTableRows().filtered.length;
+            overlay.querySelector('.dt-export-n').textContent = `(${n.toLocaleString()})`;
+            overlay.hidden = false; sync();
+            overlay.querySelector('.dt-export-go').focus();
+        });
+        overlay.addEventListener('change', sync);
+        overlay.addEventListener('click', e => {
+            if (e.target === overlay || e.target.closest('.dt-export-x, .dt-export-cancel')) return close();
+            const act = e.target.closest('[data-act]')?.dataset.act;
+            if (act) {
+                const vis = new Set(columnConfig.filter(c => c.checked).flatMap(c => COL_TO_FIELDS[c.id] || []));
+                boxes().forEach(b => { b.checked = act === 'all' ? true : act === 'none' ? false : vis.has(b.value); });
+                return sync();
+            }
+            if (e.target.closest('.dt-export-go')) {
+                const ids = boxes().filter(b => b.checked).map(b => b.value);
+                dtExportChecked.clear(); ids.forEach(id => dtExportChecked.add(id));
+                const scope = overlay.querySelector('input[name=dtExportScope]:checked')?.value || 'all';
+                const includeFeeders = overlay.querySelector('.dt-export-feeders').checked;
+                try { exportDTTableExcel({ fieldIds: ids, scope, includeFeeders }); close(); }
+                catch (err) { console.error('DT export failed', err); alert('Export failed: ' + err.message); }
+            }
+        });
+        document.addEventListener('keydown', e => { if (e.key === 'Escape' && !overlay.hidden) close(); });
+    }
+
     // Init Logic
     initColumnFilter();
+    initDTExport();
 
     // PDF Download Logic — Pure jsPDF (no html2canvas)
     const downloadPdfBtn = document.getElementById('downloadPDF');
@@ -8540,7 +8895,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 sectionTitle('EXECUTIVE SUMMARY');
                 writeParagraph(`The IDB 2.0 Asset Enumeration programme has captured ${stats.totalUnique.toLocaleString()} unique pole assets across ${stats.coverage.bus} business unit${stats.coverage.bus > 1 ? 's' : ''}, ${stats.coverage.feeders} feeders, ${stats.coverage.dts} distribution transformers and ${stats.coverage.uts} undertaking${stats.coverage.uts > 1 ? 's' : ''}. A workforce of ${stats.coverage.officers} field officers is active across the vendor teams, with data collection spanning ${stats.velocity.firstDate} to ${stats.velocity.lastDate} (${stats.velocity.activeDays} active working days).`);
-                writeParagraph(`Delivery velocity is ${Math.round(stats.velocity.runRate)} poles/day, ${stats.velocity.verdict} against the ${stats.velocity.targetRate} poles/day benchmark. The recent 3-day trend is ${stats.velocity.trending}${stats.velocity.trendPct ? ` (${stats.velocity.trendPct > 0 ? '+' : ''}${stats.velocity.trendPct}% vs the prior period)` : ''}.${stats.boq.completionPct != null ? ` Overall BOQ completion stands at ${stats.boq.completionPct.toFixed(1)}% (${stats.totalUnique.toLocaleString()} of ${stats.boq.target.toLocaleString()} target poles).` : ''}`);
+                writeParagraph(`Delivery velocity is ${Math.round(stats.velocity.runRate)} poles/day, ${stats.velocity.verdict} against the ${stats.velocity.targetRate} poles/day benchmark. The recent 3-day trend is ${stats.velocity.trending}${stats.velocity.trendPct ? ` (${stats.velocity.trendPct > 0 ? '+' : ''}${stats.velocity.trendPct}% vs the prior period)` : ''}.${stats.boq.completionPct != null ? ` Overall BOQ completion stands at ${stats.boq.completionPct.toFixed(1)}% (${stats.boq.credited.toLocaleString()} of ${stats.boq.target.toLocaleString()} target poles credited, each DT capped at 100%).` : ''}`);
                 writeParagraph(`Of ${stats.linkage.total.toLocaleString()} poles captured, ${stats.linkage.pct.toFixed(1)}% (${stats.linkage.linked.toLocaleString()}) carry an associated building SLRN while ${stats.linkage.unlinked.toLocaleString()} remain unlinked; ${stats.buildings.toLocaleString()} buildings are connected across the network.${stats.dominantPole ? ` ${stats.dominantPole.type} is the dominant pole type at ${stats.dominantPole.pct.toFixed(0)}% of assets.` : ''} ${stats.linkage.pct < 60 ? 'Building-tagging completeness is low; prioritise linking the outstanding poles.' : stats.linkage.pct < 85 ? 'Building-tagging is progressing; schedule follow-up on unlinked poles.' : 'Building-SLRN linkage is strong across the captured assets.'}`);
                 const vendorSentence = stats.vendors.map(v => `${v.name} ${v.count.toLocaleString()} (${v.pct.toFixed(1)}%)`).join(', ');
                 writeParagraph(`Vendor contribution: ${vendorSentence}.${stats.vendors.length > 1 ? ` ${stats.vendors[0].name} leads the enumeration effort.` : ''}`);
@@ -8603,7 +8958,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 doc.setFontSize(20); doc.setFont('helvetica', 'bold'); doc.setTextColor(...BLUE);
                 doc.text(stats.boq.completionPct != null ? cpct.toFixed(1) + '%' : 'N/A', gx, y + 14);
                 doc.setFontSize(7); doc.setFont('helvetica', 'normal'); doc.setTextColor(...MUTE);
-                doc.text(stats.boq.target ? `${stats.totalUnique.toLocaleString()} of ${stats.boq.target.toLocaleString()} target poles` : 'No BOQ target in current scope', gx, y + 19);
+                doc.text(stats.boq.target ? `${stats.boq.credited.toLocaleString()} of ${stats.boq.target.toLocaleString()} target poles credited` : 'No BOQ target in current scope', gx, y + 19);
                 drawProgress(gx, y + 23, gw, 6, cpct);
                 y += 40;
 
