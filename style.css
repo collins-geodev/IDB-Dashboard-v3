@@ -4174,10 +4174,10 @@ main.main-content { overflow-x: clip; overflow-y: visible; min-width: 0; }
 #dt-analysis #dtTable { margin-top: 0; font-size: 0.72rem; }
 #dt-analysis #dtTable th { padding: 5px 6px; font-size: 0.68rem; }
 #dt-analysis #dtTable td { padding: 3px 6px; line-height: 1.3; }
-/* One line per row: short DT name (full name in the tooltip), no wrapping. */
-#dtTable td.col-dtName { min-width: 0; max-width: 240px; white-space: nowrap; }
-#dtTable td.col-dtName .dt-drill-toggle { max-width: 100%; }
-#dtTable td.col-dtName .dt-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; max-width: 220px; vertical-align: bottom; }
+/* One line per row: full standard DT name (feeder prefix included), never truncated. */
+#dtTable td.col-dtName { min-width: 0; max-width: none; white-space: nowrap; }
+#dtTable td.col-dtName .dt-drill-toggle { max-width: none; }
+#dtTable td.col-dtName .dt-name-text { overflow: visible; text-overflow: clip; white-space: nowrap; display: inline; max-width: none; }
 #dtTable td.col-feeder { min-width: 0; }
 #dtTable td.col-users { min-width: 0; }
 #dt-analysis .vendor-tag { padding: 1px 5px; font-size: 0.68rem; }
