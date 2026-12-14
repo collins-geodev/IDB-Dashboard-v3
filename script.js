@@ -8695,18 +8695,27 @@ document.addEventListener('DOMContentLoaded', () => {
             body.textContent = el.getAttribute('data-tip') || '';
             tip.appendChild(body);
             tip.hidden = false;
-            const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
-            let left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+            place();
+        };
+        const hide = () => { anchor = null; tip.hidden = true; };
+        // Keep the popup on its icon while the page or a table scrolls (focusing
+        // an icon scrolls it into view); hide it only once the icon is off-screen.
+        const place = () => {
+            if (!anchor) return;
+            const r = anchor.getBoundingClientRect();
+            if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) { hide(); return; }
+            const w = tip.offsetWidth, h = tip.offsetHeight;
+            const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
             let top = r.bottom + 8;
             if (top + h > window.innerHeight - 8) top = Math.max(8, r.top - h - 8);
             tip.style.left = left + 'px'; tip.style.top = top + 'px';
         };
-        const hide = () => { anchor = null; tip.hidden = true; };
         document.addEventListener('mouseover', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el && el !== anchor) show(el); else if (!el && anchor) hide(); });
         document.addEventListener('focusin', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el) show(el); });
         document.addEventListener('focusout', e => { if (anchor && e.target === anchor) hide(); });
         document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
-        window.addEventListener('scroll', hide, true);
+        window.addEventListener('scroll', place, true);
+        window.addEventListener('resize', place);
     })();
 
     // Init Logic
