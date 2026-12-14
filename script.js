@@ -1704,6 +1704,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const progress = hasTarget ? +(Math.min(1, ratio) * 100).toFixed(1) : null;
         let status;
         if (r.actualTotal === 0) status = 'Not Started';
+        else if (!hasTarget) status = 'No BOQ target';   // poles tagged, but the DT has no BOQ line
         else if (hasTarget && ratio >= 1) status = 'Completed';
         else if (hasTarget && ratio >= 0.9) status = 'Near Complete';
         else status = 'In Progress';
@@ -1845,7 +1846,8 @@ document.addEventListener('DOMContentLoaded', () => {
             completed: dtRows.filter(r => dtClassify(r).status === 'Completed').length,
             nearComplete: dtRows.filter(r => dtClassify(r).status === 'Near Complete').length,
             inProgress: dtRows.filter(r => dtClassify(r).status === 'In Progress').length,
-            notStarted: dtRows.filter(r => dtClassify(r).status === 'Not Started').length
+            notStarted: dtRows.filter(r => dtClassify(r).status === 'Not Started').length,
+            noBoq: dtRows.filter(r => dtClassify(r).status === 'No BOQ target').length
         };
 
         const activeFilterList = [];
@@ -2033,6 +2035,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ['DTs Near Complete', stats.dtStats.nearComplete, 'DTs Covered', stats.coverage.dts],
             ['DTs In Progress', stats.dtStats.inProgress, 'Undertakings', stats.coverage.uts],
             ['DTs Not Started', stats.dtStats.notStarted, 'Business Units', stats.coverage.bus],
+            ['DTs with No BOQ Target', stats.dtStats.noBoq, '', ''],
             ['DTs Tracked', stats.dtStats.total, 'Active Field Officers', stats.coverage.officers]
         ];
         dv2.forEach((r, i) => bodyRow([r[0], r[1], r[2], r[3], '', ''], { fill: i % 2 ? XLC.band : undefined }));
@@ -2215,7 +2218,7 @@ document.addEventListener('DOMContentLoaded', () => {
         lines.push(`Delivery is ${stats.velocity.verdict} at ${Math.round(stats.velocity.runRate)} poles/day (benchmark ${stats.velocity.targetRate}); the recent trend is ${stats.velocity.trending}${stats.velocity.trendPct ? ` (${stats.velocity.trendPct > 0 ? '+' : ''}${stats.velocity.trendPct}%)` : ''}.`);
         lines.push(`Building-SLRN linkage stands at ${stats.linkage.pct.toFixed(1)}% — ${stats.linkage.linked.toLocaleString()} of ${stats.linkage.total.toLocaleString()} poles linked, ${stats.linkage.unlinked.toLocaleString()} outstanding.`);
         if (stats.boq.completionPct != null) lines.push(`Overall BOQ completion is ${stats.boq.completionPct.toFixed(1)}% (${stats.boq.credited.toLocaleString()} of ${stats.boq.target.toLocaleString()} target poles credited, each DT capped at 100%).`);
-        lines.push(`DT delivery: ${stats.dtStats.completed} completed, ${stats.dtStats.nearComplete} near complete, ${stats.dtStats.inProgress} in progress, ${stats.dtStats.notStarted} not started.`);
+        lines.push(`DT delivery: ${stats.dtStats.completed} completed, ${stats.dtStats.nearComplete} near complete, ${stats.dtStats.inProgress} in progress, ${stats.dtStats.notStarted} not started${stats.dtStats.noBoq ? `, ${stats.dtStats.noBoq} with poles but no BOQ target` : ''}.`);
         if (stats.dominantPole) lines.push(`${stats.dominantPole.type} is the dominant pole type at ${stats.dominantPole.pct.toFixed(0)}% of captured assets.`);
         return lines;
     }
@@ -5851,6 +5854,10 @@ document.addEventListener('DOMContentLoaded', () => {
             } else if (row.actualTotal === 0) {
                 status = 'Not Started';
                 statusColor = '#ef4444'; // Red
+            } else if (!(row.boqTotal > 0)) {
+                // Poles tagged, but the DT has no BOQ line — nothing to measure against.
+                status = 'No BOQ target';
+                statusColor = '#a78bfa'; // Violet
             } else if (rawProgress >= 100) {
                 status = 'Completed';
                 statusColor = '#10b981'; // Green
@@ -8563,7 +8570,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const ws = makeDataSheet(XL, { sheetTitle: 'IDB 2.0 — DT PERFORMANCE & FIELD OFFICER ANALYSIS', subtitle, columns, rows: matrix, totalRow });
         // Colour the Status / Progress cells by bucket.
-        const STATUS_FILL = { 'Completed': ['D1FAE5', '065F46'], 'Near Complete': ['DBEAFE', '1E40AF'], 'In Progress': ['FEF3C7', '92400E'], 'Not Started': ['FEE2E2', '991B1B'] };
+        const STATUS_FILL = { 'Completed': ['D1FAE5', '065F46'], 'Near Complete': ['DBEAFE', '1E40AF'], 'In Progress': ['FEF3C7', '92400E'], 'Not Started': ['FEE2E2', '991B1B'], 'No BOQ target': ['EDE9FE', '5B21B6'] };
         const stCol = fields.findIndex(f => f.id === 'status'), pgCol = fields.findIndex(f => f.id === 'progress');
         rows.forEach((r, ri) => {
             const [fill, color] = r.gisOnly ? ['F1F5F9', '475569'] : (STATUS_FILL[dtClassify(r).status] || []);
@@ -8768,7 +8775,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const BLUE = setColor('#1e40af'), INK = setColor('#1f2937'), SLATE = setColor('#475569'), MUTE = setColor('#94a3b8');
                 const pdfVendorColor = (name) => setColor(vendorColor(name, 'light'));
                 const PALETTE = ['#0ea5e9', '#b45309', '#10b981', '#8b5cf6', '#64748b', '#ec4899', '#f59e0b'].map(setColor);
-                const STATUS_COLORS = { 'Completed': setColor('#059669'), 'Near Complete': setColor('#f59e0b'), 'In Progress': setColor('#3b82f6'), 'Not Started': setColor('#94a3b8') };
+                const STATUS_COLORS = { 'Completed': setColor('#059669'), 'Near Complete': setColor('#f59e0b'), 'In Progress': setColor('#3b82f6'), 'Not Started': setColor('#94a3b8'), 'No BOQ target': setColor('#7c3aed') };
 
                 // ── page/running-header plumbing ─────────────────────────────
                 let currentSection = '';
@@ -8989,7 +8996,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 writeParagraph(`Of ${stats.linkage.total.toLocaleString()} poles captured, ${stats.linkage.pct.toFixed(1)}% (${stats.linkage.linked.toLocaleString()}) carry an associated building SLRN while ${stats.linkage.unlinked.toLocaleString()} remain unlinked; ${stats.buildings.toLocaleString()} buildings are connected across the network.${stats.dominantPole ? ` ${stats.dominantPole.type} is the dominant pole type at ${stats.dominantPole.pct.toFixed(0)}% of assets.` : ''} ${stats.linkage.pct < 60 ? 'Building-tagging completeness is low; prioritise linking the outstanding poles.' : stats.linkage.pct < 85 ? 'Building-tagging is progressing; schedule follow-up on unlinked poles.' : 'Building-SLRN linkage is strong across the captured assets.'}`);
                 const vendorSentence = stats.vendors.map(v => `${v.name} ${v.count.toLocaleString()} (${v.pct.toFixed(1)}%)`).join(', ');
                 writeParagraph(`Vendor contribution: ${vendorSentence}.${stats.vendors.length > 1 ? ` ${stats.vendors[0].name} leads the enumeration effort.` : ''}`);
-                writeParagraph(`DT delivery across ${stats.dtStats.total} tracked transformers: ${stats.dtStats.completed} completed, ${stats.dtStats.nearComplete} near completion, ${stats.dtStats.inProgress} in progress and ${stats.dtStats.notStarted} not yet started.${stats.dtStats.notStarted > 0 ? ` The ${stats.dtStats.notStarted} unstarted DTs should be prioritised in the next cycle.` : ' All tracked DTs have commenced.'}`);
+                writeParagraph(`DT delivery across ${stats.dtStats.total} tracked transformers: ${stats.dtStats.completed} completed, ${stats.dtStats.nearComplete} near completion, ${stats.dtStats.inProgress} in progress and ${stats.dtStats.notStarted} not yet started${stats.dtStats.noBoq ? `; a further ${stats.dtStats.noBoq} have poles tagged but no BOQ target` : ''}.${stats.dtStats.notStarted > 0 ? ` The ${stats.dtStats.notStarted} unstarted DTs should be prioritised in the next cycle.` : ' All tracked DTs have commenced.'}`);
 
                 // Recommendations box
                 checkPage(10);
@@ -9039,7 +9046,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     { label: 'Completed', value: stats.dtStats.completed, rgb: STATUS_COLORS['Completed'] },
                     { label: 'Near Complete', value: stats.dtStats.nearComplete, rgb: STATUS_COLORS['Near Complete'] },
                     { label: 'In Progress', value: stats.dtStats.inProgress, rgb: STATUS_COLORS['In Progress'] },
-                    { label: 'Not Started', value: stats.dtStats.notStarted, rgb: STATUS_COLORS['Not Started'] }
+                    { label: 'Not Started', value: stats.dtStats.notStarted, rgb: STATUS_COLORS['Not Started'] },
+                    ...(stats.dtStats.noBoq ? [{ label: 'No BOQ target', value: stats.dtStats.noBoq, rgb: STATUS_COLORS['No BOQ target'] }] : [])
                 ];
                 drawHBars(ml, y + 4, cw / 2 - 10, statusItems, { labelW: 26 });
                 // completion gauge on the right
